@@ -47,6 +47,7 @@ class CurrentFlowClientMixin:
             "HARBOR_SEAL",
             "GEM_PIX_2",
             "GEM_PIX_PRO_VERTEX",
+            "PAPER_VOLCANO",
             "PAPER_VOLCANO_VERTEX",
         }
     )
@@ -264,15 +265,70 @@ class CurrentFlowClientMixin:
         at: str = "",
         google_cookies: Optional[str] = None,
         token_id: Optional[int] = None,
+        rpc_id: str = "HTrJv",
     ) -> Any:
-        """Query Flow's live FLOW_APP_CONFIG RPC (cPZSdc) for model catalog & limits."""
+        """Query Flow's live config RPCs: HTrJv (MODEL_CONFIG), cPZSdc (FLOW_APP_CONFIG), yBhWQ (MODEL_STATUSES)."""
+        allowed = {"HTrJv", "cPZSdc", "yBhWQ"}
+        target_rpc = rpc_id if rpc_id in allowed else "HTrJv"
         return await self._current_rpc(
-            rpc_id="cPZSdc",
+            rpc_id=target_rpc,
             argument=[],
             google_cookies=google_cookies,
             token_id=token_id,
             timeout=max(self._get_control_plane_timeout(), 30),
         )
+
+    @staticmethod
+    def _extract_nb3_model_key_from_catalog(payload: Any) -> Optional[str]:
+        """Parse HTrJv (MODEL_CONFIG) response to extract the active Nano Banana 3 (`paper_volcano`) usage key."""
+        if not isinstance(payload, list) or not payload or not isinstance(payload[0], list):
+            return None
+        root = payload[0]
+        image_families = root[5] if len(root) > 5 and isinstance(root[5], list) else []
+        for fam in image_families:
+            if not isinstance(fam, list):
+                continue
+            display_name = str(fam[0] or "").strip().lower() if len(fam) > 0 else ""
+            family_id = str(fam[3] or "").strip().lower() if len(fam) > 3 else ""
+            usages = fam[1] if len(fam) > 1 and isinstance(fam[1], list) else []
+            if family_id == "paper_volcano" or "nano banana 3" in display_name:
+                keys = [
+                    str(u[0]).strip()
+                    for u in usages
+                    if isinstance(u, list) and len(u) > 0 and isinstance(u[0], str) and u[0].strip()
+                ]
+                if keys:
+                    return keys[0]
+        return None
+
+    async def _resolve_live_nb3_model_key(
+        self,
+        *,
+        fallback: str,
+        google_cookies: Optional[str],
+        token_id: Optional[int],
+    ) -> str:
+        cached = getattr(self, "_cached_nb3_model_key", None)
+        if cached:
+            return cached
+        try:
+            catalog = await self.get_flow_app_config(
+                google_cookies=google_cookies,
+                token_id=token_id,
+                rpc_id="HTrJv",
+            )
+            discovered = self._extract_nb3_model_key_from_catalog(catalog)
+            if discovered:
+                debug_logger.log_info(
+                    f"[FLOW] Discovered live Nano Banana 3 model key from HTrJv: {discovered}"
+                )
+                self._cached_nb3_model_key = discovered
+                return discovered
+        except Exception as exc:
+            debug_logger.log_warning(
+                f"[FLOW] Failed to query HTrJv for Nano Banana 3 model key ({exc}); using {fallback}"
+            )
+        return fallback
 
     async def get_media(
         self,
@@ -438,6 +494,12 @@ class CurrentFlowClientMixin:
         if model_name not in self.CURRENT_IMAGE_MODELS:
             raise ValueError(f"Unsupported Flow image model: {model_name}")
         await self._frontend_cookie(google_cookies, token_id)
+        if model_name in {"PAPER_VOLCANO", "PAPER_VOLCANO_VERTEX"}:
+            model_name = await self._resolve_live_nb3_model_key(
+                fallback=model_name,
+                google_cookies=google_cookies,
+                token_id=token_id,
+            )
         max_retries = max(1, int(self._get_runtime_config().flow_max_retries or 1))
         trace: Dict[str, Any] = {"max_retries": max_retries, "generation_attempts": []}
         last_error: Optional[Exception] = None

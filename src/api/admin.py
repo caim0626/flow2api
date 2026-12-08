@@ -2899,9 +2899,10 @@ async def plugin_check_tokens(
 @router.get("/api/admin/flow-config")
 async def get_live_flow_config(
     token_id: Optional[int] = None,
+    rpc: str = "HTrJv",
     admin_token: str = Depends(verify_admin_token),
 ):
-    """Fetch Flow's live FLOW_APP_CONFIG (cPZSdc) via an active pool token for diagnostics."""
+    """Fetch Flow's live config RPC (HTrJv=MODEL_CONFIG, cPZSdc=FLOW_APP_CONFIG, yBhWQ=MODEL_STATUSES)."""
     active_tokens = await token_manager.get_active_tokens()
     if not active_tokens:
         raise HTTPException(status_code=503, detail="No active Flow tokens available")
@@ -2912,17 +2913,20 @@ async def get_live_flow_config(
     )
     if target is None:
         raise HTTPException(status_code=404, detail=f"Token {token_id} not found or inactive")
+    allowed_rpcs = {"HTrJv", "cPZSdc", "yBhWQ"}
+    target_rpc = rpc if rpc in allowed_rpcs else "HTrJv"
     try:
         payload = await token_manager.flow_client.get_flow_app_config(
             at=target.at or "",
             google_cookies=getattr(target, "google_cookies", None),
             token_id=target.id,
+            rpc_id=target_rpc,
         )
         return {
             "success": True,
             "token_id": target.id,
-            "frontendRpc": "cPZSdc",
+            "frontendRpc": target_rpc,
             "config": payload,
         }
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to query Flow app config: {exc}")
+        raise HTTPException(status_code=502, detail=f"Failed to query Flow config ({target_rpc}): {exc}")

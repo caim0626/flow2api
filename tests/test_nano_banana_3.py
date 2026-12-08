@@ -142,6 +142,10 @@ class NanoBanana3ProtocolTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(dec_arg[0], MEDIA_ID)
         self.assertEqual(dec_arg[1], "separate hair and face")
+        self.assertEqual(
+            dec_arg[3],
+            [None, None, [None, None, None, self.client.FLOW_APPLET_SHARE_ID_IMAGE_LAYERS]],
+        )
         self.assertEqual(dec_arg[4], 42)
 
         dec_norm = self.client._normalize_frontend_decompose_layers_response(
@@ -166,12 +170,35 @@ class NanoBanana3ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(svg_arg[0], "4-frame corgi run sprite")
         self.assertEqual(svg_arg[1], 12)
         self.assertEqual(
+            svg_arg[6],
+            [None, None, [None, None, None, self.client.FLOW_APPLET_SHARE_ID_SVG_LAYERS]],
+        )
+        self.assertEqual(
             svg_arg[10],
             [
                 [MEDIA_ID, None, None, None, 2],
                 ["r1", None, None, None, 1],
                 ["r2", None, None, None, 1],
             ],
+        )
+
+    def test_extract_nb3_model_key_from_htrjv_catalog(self):
+        fake_htrjv = [
+            [
+                None,
+                None,
+                None,
+                None,
+                None,
+                [
+                    ["Nano Banana 2.1", [["BELUGA"]], True, "beluga"],
+                    ["Nano Banana 3", [["PAPER_VOLCANO"]], True, "paper_volcano"],
+                ],
+            ]
+        ]
+        self.assertEqual(
+            self.client._extract_nb3_model_key_from_catalog(fake_htrjv),
+            "PAPER_VOLCANO",
         )
 
         svg_norm = self.client._normalize_frontend_svg_layers_response(

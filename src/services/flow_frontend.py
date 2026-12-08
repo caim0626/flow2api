@@ -353,6 +353,17 @@ class FlowFrontendMixin:
             [session_id],
         ]
 
+    FLOW_APPLET_SHARE_ID_IMAGE_LAYERS = "619edd60-ed09-4302-a567-2acbd7a59006"
+    FLOW_APPLET_SHARE_ID_SVG_LAYERS = "73537abf-077c-4a0f-a2bc-780034e741db"
+
+    @staticmethod
+    def _frontend_applet_context(share_id: Optional[str]) -> Optional[List[Any]]:
+        clean = str(share_id or "").strip()
+        if not clean:
+            return None
+        # Matches Flow A$(a) -> _.zA{field 3 = _.aRb{field 4 = shareId}}
+        return [None, None, [None, None, None, clean]]
+
     def _build_frontend_decompose_layers_argument(
         self,
         *,
@@ -361,6 +372,7 @@ class FlowFrontendMixin:
         prompt: Optional[str],
         recaptcha_token: str,
         seed: Optional[int] = None,
+        applet_share_id: Optional[str] = None,
     ) -> List[Any]:
         """Build batchexecute argument for b7qELb (FLOW_DECOMPOSE_IMAGE_LAYERS)."""
         client_context = self._frontend_project_context(project_id, recaptcha_token)
@@ -368,11 +380,14 @@ class FlowFrontendMixin:
         seed_value = (
             int(seed) if seed is not None else random.randint(1, 2147483647)
         )
+        applet_ctx = self._frontend_applet_context(
+            applet_share_id or self.FLOW_APPLET_SHARE_ID_IMAGE_LAYERS
+        )
         return [
             str(media_id or "").strip(),
             prompt_text,
             client_context,
-            None,
+            applet_ctx,
             seed_value,
         ]
 
@@ -385,6 +400,7 @@ class FlowFrontendMixin:
         recaptcha_token: str,
         base_media_id: Optional[str] = None,
         reference_media_ids: Optional[List[str]] = None,
+        applet_share_id: Optional[str] = None,
     ) -> List[Any]:
         """Build batchexecute argument for NY6MHc (FLOW_GENERATE_SVG_LAYERS)."""
         client_context = self._frontend_project_context(project_id, recaptcha_token)
@@ -401,6 +417,9 @@ class FlowFrontendMixin:
             clean_mid = str(mid or "").strip()
             if clean_mid:
                 references.append([clean_mid, None, None, None, 1])
+        applet_ctx = self._frontend_applet_context(
+            applet_share_id or self.FLOW_APPLET_SHARE_ID_SVG_LAYERS
+        )
         return [
             str(prompt or ""),
             aspect_enum,
@@ -408,7 +427,7 @@ class FlowFrontendMixin:
             None,
             None,
             client_context,
-            None,
+            applet_ctx,
             None,
             None,
             None,
