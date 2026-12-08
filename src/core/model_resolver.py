@@ -19,12 +19,38 @@ from ..core.logger import debug_logger
 # ──────────────────────────────────────────────
 # 简化模型名 → 基础模型名前缀 的映射
 # ──────────────────────────────────────────────
+ALL_FLOW_IMAGE_ASPECTS = [
+    "landscape",
+    "portrait",
+    "square",
+    "four-three",
+    "three-four",
+    "two-three",
+    "three-two",
+    "four-five",
+    "five-four",
+    "ultrawide",
+    "one-four",
+    "four-one",
+    "one-eight",
+    "eight-one",
+]
+
 IMAGE_BASE_MODELS = {
     # Gemini 3.0 Pro (GEM_PIX_2)
     "gemini-3.0-pro-image": "gemini-3.0-pro-image",
     # Nano Banana 2.1, with the existing Gemini 3.1 alias retained.
     "gemini-3.1-flash-image": "gemini-3.1-flash-image",
     "gemini-3.1-flash-lite-image": "gemini-3.1-flash-lite-image",
+    # Nano Banana 3 (PAPER_VOLCANO_VERTEX)
+    "gemini-nano-banana-3": "gemini-nano-banana-3",
+    "nano-banana-3": "gemini-nano-banana-3",
+    "paper-volcano": "gemini-nano-banana-3",
+    # Nano Banana 3 native Flow SVG Layers (NY6MHc)
+    "gemini-nano-banana-3-svg": "gemini-nano-banana-3-svg",
+    "nano-banana-3-svg": "gemini-nano-banana-3-svg",
+    # Nano Banana 3 native Flow Image Layer Decomposition (b7qELb)
+    "nano-banana-3-layers": "gemini-nano-banana-3-layers",
 }
 
 # ──────────────────────────────────────────────
@@ -32,12 +58,21 @@ IMAGE_BASE_MODELS = {
 # 支持 Gemini 原生格式 ("16:9") 和内部格式 ("landscape")
 # ──────────────────────────────────────────────
 ASPECT_RATIO_MAP = {
-    # Gemini 标准 ratio 格式
+    # Gemini 标准 ratio 格式 (全部 14 种 Flow 比例)
     "16:9": "landscape",
     "9:16": "portrait",
     "1:1": "square",
     "4:3": "four-three",
     "3:4": "three-four",
+    "2:3": "two-three",
+    "3:2": "three-two",
+    "4:5": "four-five",
+    "5:4": "five-four",
+    "21:9": "ultrawide",
+    "1:4": "one-four",
+    "4:1": "four-one",
+    "1:8": "one-eight",
+    "8:1": "eight-one",
     # 英文名直接映射
     "landscape": "landscape",
     "portrait": "portrait",
@@ -46,10 +81,30 @@ ASPECT_RATIO_MAP = {
     "three-four": "three-four",
     "four_three": "four-three",
     "three_four": "three-four",
+    "two-three": "two-three",
+    "two_three": "two-three",
+    "three-two": "three-two",
+    "three_two": "three-two",
+    "four-five": "four-five",
+    "four_five": "four-five",
+    "five-four": "five-four",
+    "five_four": "five-four",
+    "ultrawide": "ultrawide",
+    "twenty-one-nine": "ultrawide",
+    "twenty_one_nine": "ultrawide",
+    "one-four": "one-four",
+    "one_four": "one-four",
+    "four-one": "four-one",
+    "four_one": "four-one",
+    "one-eight": "one-eight",
+    "one_eight": "one-eight",
+    "eight-one": "eight-one",
+    "eight_one": "eight-one",
     # 大写形式
     "LANDSCAPE": "landscape",
     "PORTRAIT": "portrait",
     "SQUARE": "square",
+    "ULTRAWIDE": "ultrawide",
 }
 
 # 每个基础模型支持的 aspectRatio 列表
@@ -72,6 +127,8 @@ MODEL_SUPPORTED_ASPECTS = {
     "gemini-3.1-flash-lite-image": [
         "landscape", "portrait", "square", "four-three", "three-four",
     ],
+    "gemini-nano-banana-3": list(ALL_FLOW_IMAGE_ASPECTS),
+    "gemini-nano-banana-3-svg": list(ALL_FLOW_IMAGE_ASPECTS),
 }
 
 # 每个基础模型支持的 imageSize（分辨率）列表
@@ -79,6 +136,8 @@ MODEL_SUPPORTED_SIZES = {
     "gemini-3.0-pro-image": ["2k", "4k"],
     "gemini-3.1-flash-image": ["2k", "4k"],
     "gemini-3.1-flash-lite-image": ["2k", "4k"],
+    "gemini-nano-banana-3": ["2k", "4k", "8k"],
+    "gemini-nano-banana-3-svg": [],
 }
 
 # imageSize 归一化映射
@@ -89,6 +148,8 @@ IMAGE_SIZE_MAP = {
     "2K": "2k",
     "4k": "4k",
     "4K": "4k",
+    "8k": "8k",
+    "8K": "8k",
     "1080p": "1080p",
     "1080P": "1080p",
     "": "",
@@ -118,6 +179,15 @@ ASPECT_RATIO_FLOAT_MAP = {
     "square": 1.0,
     "four-three": 4 / 3,
     "three-four": 3 / 4,
+    "two-three": 2 / 3,
+    "three-two": 3 / 2,
+    "four-five": 4 / 5,
+    "five-four": 5 / 4,
+    "ultrawide": 21 / 9,
+    "one-four": 1 / 4,
+    "four-one": 4 / 1,
+    "one-eight": 1 / 8,
+    "eight-one": 8 / 1,
 }
 
 
@@ -638,6 +708,77 @@ def _extract_generation_params(request) -> Tuple[Optional[str], Optional[str]]:
     return aspect_ratio, image_size
 
 
+def extract_image_extra_params(request) -> Dict[str, Any]:
+    """Extract Flow NB3 optional image params: thinking_level, task, output_mime_type, native_2k, base_image_index."""
+    if request is None:
+        return {}
+
+    def _get(obj: Any, *keys: str) -> Any:
+        if obj is None:
+            return None
+        if isinstance(obj, dict):
+            for key in keys:
+                if key in obj and obj[key] is not None:
+                    return obj[key]
+            return None
+        for key in keys:
+            if hasattr(obj, key):
+                val = getattr(obj, key, None)
+                if val is not None:
+                    return val
+        extra = getattr(obj, "__pydantic_extra__", None) or {}
+        for key in keys:
+            if key in extra and extra[key] is not None:
+                return extra[key]
+        return None
+
+    gen_config = _get(request, "generationConfig", "generation_config")
+    if gen_config is None:
+        extra_body = _get(request, "extra_body", "extraBody")
+        gen_config = _get(extra_body, "generationConfig", "generation_config")
+    image_config = _get(gen_config, "imageConfig", "image_config")
+    thinking_config = _get(gen_config, "thinkingConfig", "thinking_config")
+
+    thinking_level = (
+        _get(thinking_config, "thinkingLevel", "thinking_level")
+        or _get(gen_config, "thinkingLevel", "thinking_level")
+        or _get(image_config, "thinkingLevel", "thinking_level")
+        or _get(request, "thinkingLevel", "thinking_level")
+    )
+    task = (
+        _get(image_config, "task", "imageTask", "image_task")
+        or _get(gen_config, "task")
+        or _get(request, "task")
+    )
+    output_mime_type = (
+        _get(image_config, "outputMimeType", "output_mime_type", "mimeType", "mime_type")
+        or _get(gen_config, "responseMimeType", "response_mime_type")
+        or _get(request, "outputMimeType", "output_mime_type")
+    )
+    native_2k = _get(image_config, "native2k", "native_2k")
+    if native_2k is None:
+        native_2k = _get(request, "native2k", "native_2k")
+    base_image_index = _get(image_config, "baseImageIndex", "base_image_index")
+    if base_image_index is None:
+        base_image_index = _get(request, "baseImageIndex", "base_image_index")
+
+    out: Dict[str, Any] = {}
+    if isinstance(thinking_level, str) and thinking_level.strip():
+        out["thinking_level"] = thinking_level.strip().lower()
+    if isinstance(task, str) and task.strip():
+        out["task"] = task.strip().lower()
+    if isinstance(output_mime_type, str) and output_mime_type.strip():
+        out["output_mime_type"] = output_mime_type.strip().lower()
+    if native_2k is not None:
+        out["native_2k"] = bool(native_2k)
+    if base_image_index is not None:
+        try:
+            out["base_image_index"] = int(base_image_index)
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
 def resolve_model_name(
     model: str, request=None, model_config: Dict[str, Any] = None, images: Any = None
 ) -> str:
@@ -655,9 +796,27 @@ def resolve_model_name(
     Returns:
         解析后的内部模型名
     """
+    extra_params = extract_image_extra_params(request) if request else {}
+    task = extra_params.get("task")
+    output_mime = extra_params.get("output_mime_type")
+
+    # ────── 特殊任务路由（图层拆解 / 分层 SVG） ──────
+    if model == "gemini-nano-banana-3-layers" or (
+        model in IMAGE_BASE_MODELS
+        and IMAGE_BASE_MODELS[model] == "gemini-nano-banana-3-layers"
+    ):
+        return "gemini-nano-banana-3-layers"
+    if model in IMAGE_BASE_MODELS and IMAGE_BASE_MODELS[model] == "gemini-nano-banana-3":
+        if task in {"decompose", "decompose_layers", "image_layers", "layers"}:
+            return "gemini-nano-banana-3-layers"
+        if task in {"svg", "svg_layers", "svg_layering"} or output_mime == "image/svg+xml":
+            model = "gemini-nano-banana-3-svg"
+
     # ────── 图片模型解析 ──────
     if model in IMAGE_BASE_MODELS:
         base = IMAGE_BASE_MODELS[model]
+        if base == "gemini-nano-banana-3-layers":
+            return base
         aspect_ratio, image_size = (
             _extract_generation_params(request) if request else (None, None)
         )

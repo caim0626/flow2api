@@ -43,7 +43,9 @@ def get_required_paygate_tier_for_model(model_name: Optional[str]) -> str:
         return PAYGATE_TIER_NOT_PAID
 
     if (
-        normalized.endswith("-4k")
+        normalized.endswith("-8k")
+        or normalized.endswith("_8k")
+        or normalized.endswith("-4k")
         or normalized.endswith("_4k")
         or "_ultra" in normalized
     ):

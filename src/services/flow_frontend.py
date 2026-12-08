@@ -166,11 +166,61 @@ class FlowFrontendMixin:
     def _map_frontend_image_aspect_ratio(aspect_ratio: str) -> int:
         mapping = {
             "IMAGE_ASPECT_RATIO_SQUARE": 1,
+            "1:1": 1,
+            "SQUARE": 1,
             "IMAGE_ASPECT_RATIO_PORTRAIT": 2,
+            "9:16": 2,
+            "PORTRAIT": 2,
             "IMAGE_ASPECT_RATIO_16_9": 3,
             "IMAGE_ASPECT_RATIO_LANDSCAPE": 3,
-            "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE": 5,
+            "16:9": 3,
+            "LANDSCAPE": 3,
             "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR": 4,
+            "3:4": 4,
+            "THREE_FOUR": 4,
+            "THREE-FOUR": 4,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE": 5,
+            "4:3": 5,
+            "FOUR_THREE": 5,
+            "FOUR-THREE": 5,
+            "IMAGE_ASPECT_RATIO_PORTRAIT_TWO_THREE": 6,
+            "2:3": 6,
+            "TWO_THREE": 6,
+            "TWO-THREE": 6,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_THREE_TWO": 7,
+            "3:2": 7,
+            "THREE_TWO": 7,
+            "THREE-TWO": 7,
+            "IMAGE_ASPECT_RATIO_PORTRAIT_FOUR_FIVE": 8,
+            "4:5": 8,
+            "FOUR_FIVE": 8,
+            "FOUR-FIVE": 8,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_FIVE_FOUR": 9,
+            "5:4": 9,
+            "FIVE_FOUR": 9,
+            "FIVE-FOUR": 9,
+            "IMAGE_ASPECT_RATIO_ULTRAWIDE": 10,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_TWENTY_ONE_NINE": 10,
+            "21:9": 10,
+            "ULTRAWIDE": 10,
+            "TWENTY_ONE_NINE": 10,
+            "TWENTY-ONE-NINE": 10,
+            "IMAGE_ASPECT_RATIO_TALL_ONE_FOUR": 11,
+            "1:4": 11,
+            "ONE_FOUR": 11,
+            "ONE-FOUR": 11,
+            "IMAGE_ASPECT_RATIO_WIDE_FOUR_ONE": 12,
+            "4:1": 12,
+            "FOUR_ONE": 12,
+            "FOUR-ONE": 12,
+            "IMAGE_ASPECT_RATIO_TALL_ONE_EIGHT": 13,
+            "1:8": 13,
+            "ONE_EIGHT": 13,
+            "ONE-EIGHT": 13,
+            "IMAGE_ASPECT_RATIO_WIDE_EIGHT_ONE": 14,
+            "8:1": 14,
+            "EIGHT_ONE": 14,
+            "EIGHT-ONE": 14,
         }
         try:
             return mapping[str(aspect_ratio or "").strip().upper()]
@@ -178,6 +228,39 @@ class FlowFrontendMixin:
             raise ValueError(
                 f"Unsupported Flow image aspect ratio: {aspect_ratio}"
             ) from exc
+
+    @staticmethod
+    def _map_frontend_thinking_level(thinking_level: Optional[str]) -> Optional[int]:
+        if thinking_level is None:
+            return None
+        mapping = {
+            "minimal": 1,
+            "low": 2,
+            "medium": 3,
+            "med": 3,
+            "high": 4,
+        }
+        normalized = str(thinking_level).strip().lower()
+        if not normalized:
+            return None
+        if normalized in mapping:
+            return mapping[normalized]
+        raise ValueError(f"Unsupported Flow thinking_level: {thinking_level}")
+
+    @staticmethod
+    def _map_frontend_image_resolution(image_resolution: Optional[str]) -> Optional[int]:
+        if image_resolution is None:
+            return None
+        normalized = str(image_resolution).strip().lower()
+        if not normalized:
+            return None
+        if normalized == "1k":
+            return 1
+        if normalized == "2k":
+            return 2
+        raise ValueError(
+            f"Unsupported native Flow image_resolution: {image_resolution}"
+        )
 
     @staticmethod
     def _frontend_project_context(
@@ -208,19 +291,35 @@ class FlowFrontendMixin:
         recaptcha_token: str,
         session_id: str,
         image_inputs: Optional[List[Dict[str, Any]]] = None,
+        thinking_level: Optional[str] = None,
+        image_resolution: Optional[str] = None,
     ) -> List[Any]:
-        reference_media_ids = [
-            str(image_input.get("name") or image_input.get("mediaId") or "").strip()
-            for image_input in image_inputs or []
-            if isinstance(image_input, dict)
-        ]
-        reference_media_ids = [item for item in reference_media_ids if item]
+        reference_entries: List[List[Any]] = []
+        for image_input in image_inputs or []:
+            if not isinstance(image_input, dict):
+                continue
+            media_id = str(
+                image_input.get("name") or image_input.get("mediaId") or ""
+            ).strip()
+            if not media_id:
+                continue
+            raw_type = image_input.get("refType")
+            if raw_type in (1, 2):
+                ref_type = int(raw_type)
+            else:
+                input_type = str(image_input.get("imageInputType") or "").strip().upper()
+                ref_type = 2 if input_type in {"IMAGE_INPUT_TYPE_BASE", "BASE"} else 1
+            reference_entries.append([media_id, None, None, None, ref_type])
+
         client_context = self._frontend_project_context(project_id, recaptcha_token)
         seed = random.randint(1, 2147483647)
+        thinking_enum = self._map_frontend_thinking_level(thinking_level)
+        resolution_enum = self._map_frontend_image_resolution(image_resolution)
+
         request: List[Any] = [
             None,
             None,
-            [[media_id, None, None, None, 1] for media_id in reference_media_ids] or None,
+            reference_entries or None,
             seed,
             self._map_frontend_image_aspect_ratio(aspect_ratio),
             model_name,
@@ -233,8 +332,19 @@ class FlowFrontendMixin:
             session_id,
             str(uuid.uuid4()).upper(),
         ]
-        if reference_media_ids:
-            request.append(4)
+        # Field 15 (idx 14): thinkingLevel (minimal=1, low=2, medium=3, high=4)
+        # Field 16 (idx 15): interactive editor edits (uj)
+        # Field 17 (idx 16): style pack refs
+        # Field 18 (idx 17): native imageResolution (1k=1, 2k=2)
+        effective_thinking = (
+            thinking_enum
+            if thinking_enum is not None
+            else (4 if reference_entries else None)
+        )
+        if resolution_enum is not None:
+            request.extend([effective_thinking, None, None, resolution_enum])
+        elif effective_thinking is not None:
+            request.append(effective_thinking)
         return [
             None,
             [request],
@@ -242,6 +352,151 @@ class FlowFrontendMixin:
             client_context,
             [session_id],
         ]
+
+    def _build_frontend_decompose_layers_argument(
+        self,
+        *,
+        project_id: str,
+        media_id: str,
+        prompt: Optional[str],
+        recaptcha_token: str,
+        seed: Optional[int] = None,
+    ) -> List[Any]:
+        """Build batchexecute argument for b7qELb (FLOW_DECOMPOSE_IMAGE_LAYERS)."""
+        client_context = self._frontend_project_context(project_id, recaptcha_token)
+        prompt_text = str(prompt or "").strip() or None
+        seed_value = (
+            int(seed) if seed is not None else random.randint(1, 2147483647)
+        )
+        return [
+            str(media_id or "").strip(),
+            prompt_text,
+            client_context,
+            None,
+            seed_value,
+        ]
+
+    def _build_frontend_svg_layers_argument(
+        self,
+        *,
+        project_id: str,
+        prompt: str,
+        aspect_ratio: Optional[str],
+        recaptcha_token: str,
+        base_media_id: Optional[str] = None,
+        reference_media_ids: Optional[List[str]] = None,
+    ) -> List[Any]:
+        """Build batchexecute argument for NY6MHc (FLOW_GENERATE_SVG_LAYERS)."""
+        client_context = self._frontend_project_context(project_id, recaptcha_token)
+        aspect_enum = (
+            self._map_frontend_image_aspect_ratio(aspect_ratio)
+            if str(aspect_ratio or "").strip()
+            else None
+        )
+        references: List[List[Any]] = []
+        clean_base = str(base_media_id or "").strip()
+        if clean_base:
+            references.append([clean_base, None, None, None, 2])
+        for mid in reference_media_ids or []:
+            clean_mid = str(mid or "").strip()
+            if clean_mid:
+                references.append([clean_mid, None, None, None, 1])
+        return [
+            str(prompt or ""),
+            aspect_enum,
+            None,
+            None,
+            None,
+            client_context,
+            None,
+            None,
+            None,
+            None,
+            references or None,
+        ]
+
+    @classmethod
+    def _normalize_frontend_decompose_layers_response(
+        cls, payload: Any
+    ) -> Dict[str, Any]:
+        """Normalize b7qELb (_.uB) response: field 1 (idx 0) is repeated _.LA Media."""
+        media_items = (
+            payload[0]
+            if isinstance(payload, list) and payload and isinstance(payload[0], list)
+            else []
+        )
+        layers: List[Dict[str, Any]] = []
+        for idx, item in enumerate(media_items):
+            if not isinstance(item, list) or not item:
+                continue
+            media_id = str(item[0] or "").strip()
+            image_url = cls._find_flow_content_url(item, "image")
+            if image_url:
+                layers.append(
+                    {
+                        "index": idx,
+                        "mediaId": media_id,
+                        "url": image_url,
+                    }
+                )
+        if not layers:
+            raise RuntimeError(
+                "Flow frontend decompose layers RPC returned no downloadable layers"
+            )
+        return {"layers": layers, "frontendRpc": "b7qELb"}
+
+    @classmethod
+    def _normalize_frontend_svg_layers_response(
+        cls, payload: Any, *, rpc_id: str = "NY6MHc"
+    ) -> Dict[str, Any]:
+        """Normalize NY6MHc (_.xB) or IeYTke (_.yB) layered SVG response."""
+        if not isinstance(payload, list):
+            raise RuntimeError(
+                f"Flow frontend SVG RPC ({rpc_id}) returned unexpected payload"
+            )
+        if rpc_id == "IeYTke":
+            svg_code = str(payload[2] or "").strip() if len(payload) > 2 else ""
+            raw_layers = payload[3] if len(payload) > 3 and isinstance(payload[3], list) else []
+            preview_uri = str(payload[4] or "").strip() if len(payload) > 4 else ""
+        else:
+            svg_code = str(payload[0] or "").strip() if len(payload) > 0 else ""
+            raw_layers = payload[1] if len(payload) > 1 and isinstance(payload[1], list) else []
+            preview_uri = str(payload[2] or "").strip() if len(payload) > 2 else ""
+
+        if not svg_code:
+            # Fallback scan in case field positions shift
+            for item in payload:
+                if isinstance(item, str) and "<svg" in item.lower():
+                    svg_code = item.strip()
+                    break
+        if not svg_code:
+            raise RuntimeError(
+                f"Flow frontend SVG RPC ({rpc_id}) returned empty SVG markup"
+            )
+
+        layers: List[Dict[str, Any]] = []
+        for idx, item in enumerate(raw_layers):
+            if not isinstance(item, list):
+                continue
+            display_name = str(item[0] or "").strip() if len(item) > 0 and item[0] is not None else f"layer_{idx}"
+            mime_type = str(item[1] or "").strip() if len(item) > 1 and item[1] is not None else "image/png"
+            image_uri = str(item[2] or "").strip() if len(item) > 2 and item[2] is not None else ""
+            media_id = str(item[3] or "").strip() if len(item) > 3 and item[3] is not None else ""
+            layers.append(
+                {
+                    "index": idx,
+                    "displayName": display_name,
+                    "mimeType": mime_type,
+                    "imageUri": image_uri,
+                    "mediaId": media_id,
+                }
+            )
+        return {
+            "svgCode": svg_code,
+            "layers": layers,
+            "previewImageUri": preview_uri or None,
+            "frontendRpc": rpc_id,
+        }
 
     @staticmethod
     def _map_frontend_video_aspect_ratio(aspect_ratio: str) -> int:

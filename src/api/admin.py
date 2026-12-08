@@ -2894,3 +2894,35 @@ async def plugin_check_tokens(
         )
 
     return {"success": True, "tokens": tokens}
+
+
+@router.get("/api/admin/flow-config")
+async def get_live_flow_config(
+    token_id: Optional[int] = None,
+    admin_token: str = Depends(verify_admin_token),
+):
+    """Fetch Flow's live FLOW_APP_CONFIG (cPZSdc) via an active pool token for diagnostics."""
+    active_tokens = await token_manager.get_active_tokens()
+    if not active_tokens:
+        raise HTTPException(status_code=503, detail="No active Flow tokens available")
+    target = (
+        next((t for t in active_tokens if t.id == token_id), None)
+        if token_id is not None
+        else active_tokens[0]
+    )
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Token {token_id} not found or inactive")
+    try:
+        payload = await token_manager.flow_client.get_flow_app_config(
+            at=target.at or "",
+            google_cookies=getattr(target, "google_cookies", None),
+            token_id=target.id,
+        )
+        return {
+            "success": True,
+            "token_id": target.id,
+            "frontendRpc": "cPZSdc",
+            "config": payload,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to query Flow app config: {exc}")

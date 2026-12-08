@@ -1145,6 +1145,65 @@ def _apply_current_flow_model_catalog():
             "Nano Banana 2 Lite",
         )
 
+    # Nano Banana 3 (PAPER_VOLCANO_VERTEX) — all 14 Flow aspect ratios + 1K/2K/4K/8K,
+    # plus native Flow Image Layer Decomposition (b7qELb) and Layered SVG (NY6MHc).
+    nb3_aspects = (
+        ("landscape", "IMAGE_ASPECT_RATIO_LANDSCAPE"),
+        ("portrait", "IMAGE_ASPECT_RATIO_PORTRAIT"),
+        ("square", "IMAGE_ASPECT_RATIO_SQUARE"),
+        ("four-three", "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE"),
+        ("three-four", "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR"),
+        ("two-three", "IMAGE_ASPECT_RATIO_PORTRAIT_TWO_THREE"),
+        ("three-two", "IMAGE_ASPECT_RATIO_LANDSCAPE_THREE_TWO"),
+        ("four-five", "IMAGE_ASPECT_RATIO_PORTRAIT_FOUR_FIVE"),
+        ("five-four", "IMAGE_ASPECT_RATIO_LANDSCAPE_FIVE_FOUR"),
+        ("ultrawide", "IMAGE_ASPECT_RATIO_ULTRAWIDE"),
+        ("one-four", "IMAGE_ASPECT_RATIO_TALL_ONE_FOUR"),
+        ("four-one", "IMAGE_ASPECT_RATIO_WIDE_FOUR_ONE"),
+        ("one-eight", "IMAGE_ASPECT_RATIO_TALL_ONE_EIGHT"),
+        ("eight-one", "IMAGE_ASPECT_RATIO_WIDE_EIGHT_ONE"),
+    )
+    nb3_upsamples = (
+        ("", None),
+        ("-2k", "UPSAMPLE_IMAGE_RESOLUTION_2K"),
+        ("-4k", "UPSAMPLE_IMAGE_RESOLUTION_4K"),
+        ("-8k", "UPSAMPLE_IMAGE_RESOLUTION_E"),
+    )
+    for aspect_slug, aspect_enum in nb3_aspects:
+        for size_suffix, upsample_val in nb3_upsamples:
+            entry: Dict[str, Any] = {
+                "type": "image",
+                "model_name": "PAPER_VOLCANO_VERTEX",
+                "aspect_ratio": aspect_enum,
+            }
+            if upsample_val:
+                entry["upsample"] = upsample_val
+            register(
+                f"gemini-nano-banana-3-{aspect_slug}{size_suffix}",
+                entry,
+                "Nano Banana 3",
+            )
+        register(
+            f"gemini-nano-banana-3-svg-{aspect_slug}",
+            {
+                "type": "image",
+                "model_name": "PAPER_VOLCANO_VERTEX",
+                "aspect_ratio": aspect_enum,
+                "image_task": "svg_layers",
+            },
+            "Nano Banana 3 · Layered SVG",
+        )
+    register(
+        "gemini-nano-banana-3-layers",
+        {
+            "type": "image",
+            "model_name": "PAPER_VOLCANO_VERTEX",
+            "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE",
+            "image_task": "decompose",
+        },
+        "Nano Banana 3 · Image Layers",
+    )
+
     def t2v(model_key: str, aspect_ratio: str) -> Dict[str, Any]:
         return _make_t2v_config(
             model_key,
@@ -1620,6 +1679,7 @@ class GenerationHandler:
         stream: bool = False,
         base_url_override: Optional[str] = None,
         video_media_id: Optional[str] = None,
+        image_options: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator:
         """统一生成入口
 
@@ -1928,6 +1988,7 @@ class GenerationHandler:
                         response_state=response_state,
                         request_log_state=request_log_state,
                         pending_token_state=pending_token_state,
+                        image_options=image_options,
                     ):
                         yield chunk
                 else:  # video
@@ -2286,6 +2347,7 @@ class GenerationHandler:
         response_state: Optional[Dict[str, Any]] = None,
         request_log_state: Optional[Dict[str, Any]] = None,
         pending_token_state: Optional[Dict[str, bool]] = None,
+        image_options: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator:
         """处理图片生成 (同步返回)"""
 
@@ -2319,6 +2381,12 @@ class GenerationHandler:
             )
 
         try:
+            opts = image_options if isinstance(image_options, dict) else {}
+            image_task = str(model_config.get("image_task") or "").strip().lower()
+            thinking_level = opts.get("thinking_level")
+            native_2k = bool(opts.get("native_2k", False))
+            base_image_index = opts.get("base_image_index")
+
             # 上传图片 (如果有)
             upload_started_at = time.time()
             image_inputs = []
@@ -2328,7 +2396,7 @@ class GenerationHandler:
                         f"上传 {len(images)} 张参考图片...\n"
                     )
 
-                # 支持多图输入
+                # 支持多图输入 (Nano Banana 3 最多 14 张；支持 baseImageIndex 指定主编辑底图)
                 for idx, image_bytes in enumerate(images):
                     media_id = await self.flow_client.upload_image(
                         token.at,
@@ -2338,10 +2406,15 @@ class GenerationHandler:
                         token_id=token.id,
                         google_cookies=getattr(token, "google_cookies", None),
                     )
+                    input_type = (
+                        "IMAGE_INPUT_TYPE_BASE"
+                        if base_image_index is not None and idx == base_image_index
+                        else "IMAGE_INPUT_TYPE_REFERENCE"
+                    )
                     image_inputs.append(
                         {
-                        "name": media_id,
-                            "imageInputType": "IMAGE_INPUT_TYPE_REFERENCE",
+                            "name": media_id,
+                            "imageInputType": input_type,
                         }
                     )
                     if stream:
@@ -2352,6 +2425,103 @@ class GenerationHandler:
                 image_trace["upload_images_ms"] = int(
                     (time.time() - upload_started_at) * 1000
                 )
+
+            # ─── 专项任务 1: Flow 原生图层拆解 (b7qELb) ───
+            if image_task == "decompose":
+                if not image_inputs:
+                    self._mark_generation_failed(
+                        generation_result, "图层拆解需要提供至少 1 张输入图片"
+                    )
+                    yield self._create_error_response(
+                        "图层拆解需要提供至少 1 张输入图片", status_code=400
+                    )
+                    return
+                if stream:
+                    yield self._create_stream_chunk("正在拆解图片图层...\n")
+                decompose_started_at = time.time()
+                decompose_res = await self.flow_client.decompose_image_layers(
+                    at=token.at,
+                    project_id=project_id,
+                    media_id=image_inputs[0]["name"],
+                    prompt=prompt or None,
+                    token_id=token.id,
+                    google_cookies=getattr(token, "google_cookies", None),
+                )
+                if image_trace is not None:
+                    image_trace["generate_api_ms"] = int(
+                        (time.time() - decompose_started_at) * 1000
+                    )
+                layers = decompose_res.get("layers") or []
+                markdown_lines = [
+                    f"![Layer {layer.get('index', i)}]({layer['url']})"
+                    for i, layer in enumerate(layers)
+                    if layer.get("url")
+                ]
+                combined = "\n".join(markdown_lines)
+                response_state["url"] = layers[0]["url"] if layers else None
+                response_state["generated_assets"] = {
+                    "type": "image_layers",
+                    "layers": layers,
+                }
+                self._mark_generation_succeeded(generation_result)
+                if stream:
+                    yield self._create_stream_chunk(combined, finish_reason="stop")
+                else:
+                    yield self._create_completion_response(combined, media_type="raw")
+                return
+
+            # ─── 专项任务 2: Flow 原生分层 SVG 生成 (NY6MHc) ───
+            if image_task == "svg_layers":
+                if stream:
+                    yield self._create_stream_chunk("正在生成分层 SVG...\n")
+                svg_started_at = time.time()
+                base_mid = None
+                ref_mids: List[str] = []
+                for item in image_inputs:
+                    if item.get("imageInputType") == "IMAGE_INPUT_TYPE_BASE" and not base_mid:
+                        base_mid = item["name"]
+                    else:
+                        ref_mids.append(item["name"])
+                svg_res = await self.flow_client.generate_svg_layers(
+                    at=token.at,
+                    project_id=project_id,
+                    prompt=prompt,
+                    aspect_ratio=model_config.get("aspect_ratio"),
+                    base_media_id=base_mid,
+                    reference_media_ids=ref_mids or None,
+                    token_id=token.id,
+                    google_cookies=getattr(token, "google_cookies", None),
+                )
+                if image_trace is not None:
+                    image_trace["generate_api_ms"] = int(
+                        (time.time() - svg_started_at) * 1000
+                    )
+                svg_code = str(svg_res.get("svgCode") or "")
+                svg_b64 = base64.b64encode(svg_code.encode("utf-8")).decode("ascii")
+                svg_data_uri = f"data:image/svg+xml;base64,{svg_b64}"
+                markdown_lines = [f"![SVG]({svg_data_uri})"]
+                preview_uri = svg_res.get("previewImageUri")
+                if preview_uri:
+                    markdown_lines.append(f"![Preview]({preview_uri})")
+                for layer in svg_res.get("layers") or []:
+                    uri = layer.get("imageUri")
+                    if uri:
+                        name = str(layer.get("displayName") or f"layer_{layer.get('index', 0)}").replace("]", "")
+                        markdown_lines.append(f"![Layer {name}]({uri})")
+                combined = "\n".join(markdown_lines)
+                response_state["url"] = preview_uri or svg_data_uri
+                response_state["generated_assets"] = {
+                    "type": "svg_layers",
+                    "preview_image_uri": preview_uri,
+                    "layer_count": len(svg_res.get("layers") or []),
+                    "svg_bytes": len(svg_code.encode("utf-8")),
+                }
+                self._mark_generation_succeeded(generation_result)
+                if stream:
+                    yield self._create_stream_chunk(combined, finish_reason="stop")
+                else:
+                    yield self._create_completion_response(combined, media_type="raw")
+                return
 
             # 调用生成API
             if stream:
@@ -2372,23 +2542,36 @@ class GenerationHandler:
                     progress=progress,
                 )
 
+            upsample_resolution = model_config.get("upsample")
+            generate_image_resolution = (
+                "2k"
+                if (native_2k and upsample_resolution == "UPSAMPLE_IMAGE_RESOLUTION_2K")
+                else None
+            )
+
             generate_started_at = time.time()
+            generate_kwargs: Dict[str, Any] = {
+                "at": token.at,
+                "project_id": project_id,
+                "prompt": prompt,
+                "model_name": model_config["model_name"],
+                "aspect_ratio": model_config["aspect_ratio"],
+                "image_inputs": image_inputs,
+                "token_id": token.id,
+                "token_image_concurrency": token.image_concurrency,
+                "progress_callback": _image_progress_callback,
+                "google_cookies": getattr(token, "google_cookies", None),
+            }
+            if thinking_level is not None:
+                generate_kwargs["thinking_level"] = thinking_level
+            if generate_image_resolution is not None:
+                generate_kwargs["image_resolution"] = generate_image_resolution
+
             (
                 result,
                 generation_session_id,
                 upstream_trace,
-            ) = await self.flow_client.generate_image(
-                at=token.at,
-                project_id=project_id,
-                prompt=prompt,
-                model_name=model_config["model_name"],
-                aspect_ratio=model_config["aspect_ratio"],
-                image_inputs=image_inputs,
-                token_id=token.id,
-                token_image_concurrency=token.image_concurrency,
-                progress_callback=_image_progress_callback,
-                google_cookies=getattr(token, "google_cookies", None),
-            )
+            ) = await self.flow_client.generate_image(**generate_kwargs)
             if image_trace is not None:
                 image_trace["generate_api_ms"] = int(
                     (time.time() - generate_started_at) * 1000
@@ -2430,11 +2613,15 @@ class GenerationHandler:
                 "origin_image_url": image_url,
             }
 
-            # 检查是否需要 upsample
-            upsample_resolution = model_config.get("upsample")
-            if upsample_resolution and media_id:
+            # 检查是否需要 upsample (native_2k 已直接生成 2K 时跳过二次放大)
+            if upsample_resolution and media_id and not generate_image_resolution:
                 upsample_started_at = time.time()
-                resolution_name = "4K" if "4K" in upsample_resolution else "2K"
+                upper_up = str(upsample_resolution).upper()
+                resolution_name = (
+                    "8K"
+                    if ("8K" in upper_up or "RESOLUTION_E" in upper_up)
+                    else ("4K" if "4K" in upper_up else "2K")
+                )
                 await self._update_request_log_progress(
                     request_log_state,
                     token_id=token.id,
@@ -3563,7 +3750,9 @@ class GenerationHandler:
             formatted_content = content
         else:
             # 媒体生成: 根据媒体类型格式化内容为Markdown
-            if media_type == "video":
+            if media_type == "raw":
+                formatted_content = content
+            elif media_type == "video":
                 formatted_content = (
                     f"```html\n<video src='{content}' controls></video>\n```"
                 )

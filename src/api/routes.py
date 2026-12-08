@@ -22,7 +22,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..core.auth import AuthManager, verify_api_key_flexible
 from ..core.logger import debug_logger
-from ..core.model_resolver import get_base_model_aliases, resolve_model_name
+from ..core.model_resolver import (
+    extract_image_extra_params,
+    get_base_model_aliases,
+    resolve_model_name,
+)
 from ..core.models import (
     ChatCompletionRequest,
     ChatMessage,
@@ -90,6 +94,7 @@ class NormalizedGenerationRequest:
     images: List[bytes]
     messages: Optional[List[ChatMessage]] = None
     video_media_id: Optional[str] = None
+    image_options: Optional[Dict[str, Any]] = None
 
 
 def set_generation_handler(handler: GenerationHandler):
@@ -467,6 +472,7 @@ async def _normalize_openai_request(
             images=images,
             messages=request.messages,
             video_media_id=video_media_id,
+            image_options=extract_image_extra_params(request) or None,
         )
 
     if request.contents:
@@ -510,6 +516,7 @@ async def _normalize_gemini_request(
         model=resolved_model,
         prompt=prompt,
         images=images,
+        image_options=extract_image_extra_params(request) or None,
     )
 
 
@@ -519,17 +526,21 @@ async def _collect_non_stream_result(
     images: List[bytes],
     base_url_override: Optional[str] = None,
     video_media_id: Optional[str] = None,
+    image_options: Optional[Dict[str, Any]] = None,
 ) -> str:
     handler = _ensure_generation_handler()
     result = None
-    async for chunk in handler.handle_generation(
-        model=model,
-        prompt=prompt,
-        images=images if images else None,
-        stream=False,
-        base_url_override=base_url_override,
-        video_media_id=video_media_id,
-    ):
+    gen_kwargs: Dict[str, Any] = {
+        "model": model,
+        "prompt": prompt,
+        "images": images if images else None,
+        "stream": False,
+        "base_url_override": base_url_override,
+        "video_media_id": video_media_id,
+    }
+    if image_options:
+        gen_kwargs["image_options"] = image_options
+    async for chunk in handler.handle_generation(**gen_kwargs):
         result = chunk
 
     if result is None:
@@ -753,14 +764,17 @@ async def _iterate_openai_stream(
     base_url_override: Optional[str] = None,
 ):
     handler = _ensure_generation_handler()
-    async for chunk in handler.handle_generation(
-        model=normalized.model,
-        prompt=normalized.prompt,
-        images=normalized.images if normalized.images else None,
-        stream=True,
-        base_url_override=base_url_override,
-        video_media_id=normalized.video_media_id,
-    ):
+    gen_kwargs: Dict[str, Any] = {
+        "model": normalized.model,
+        "prompt": normalized.prompt,
+        "images": normalized.images if normalized.images else None,
+        "stream": True,
+        "base_url_override": base_url_override,
+        "video_media_id": normalized.video_media_id,
+    }
+    if normalized.image_options:
+        gen_kwargs["image_options"] = normalized.image_options
+    async for chunk in handler.handle_generation(**gen_kwargs):
         if chunk.startswith("data: "):
             yield chunk
             continue
@@ -777,14 +791,17 @@ async def _iterate_gemini_stream(
     base_url_override: Optional[str] = None,
 ):
     handler = _ensure_generation_handler()
-    async for chunk in handler.handle_generation(
-        model=normalized.model,
-        prompt=normalized.prompt,
-        images=normalized.images if normalized.images else None,
-        stream=True,
-        base_url_override=base_url_override,
-        video_media_id=normalized.video_media_id,
-    ):
+    gen_kwargs: Dict[str, Any] = {
+        "model": normalized.model,
+        "prompt": normalized.prompt,
+        "images": normalized.images if normalized.images else None,
+        "stream": True,
+        "base_url_override": base_url_override,
+        "video_media_id": normalized.video_media_id,
+    }
+    if normalized.image_options:
+        gen_kwargs["image_options"] = normalized.image_options
+    async for chunk in handler.handle_generation(**gen_kwargs):
         if chunk.startswith("data: "):
             payload_text = chunk[6:].strip()
             if payload_text == "[DONE]":
@@ -888,7 +905,10 @@ async def create_chat_completion(
     """OpenAI-compatible unified generation endpoint."""
     try:
         normalized = await _normalize_openai_request(request)
-        if not normalized.prompt:
+        allows_empty_prompt = (
+            MODEL_CONFIG.get(normalized.model, {}).get("image_task") == "decompose"
+        )
+        if not normalized.prompt and not allows_empty_prompt:
             raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
         request_base_url = _get_request_base_url(raw_request)
@@ -911,6 +931,7 @@ async def create_chat_completion(
                 normalized.images,
                 base_url_override=request_base_url,
                 video_media_id=normalized.video_media_id,
+                image_options=normalized.image_options,
             )
         )
         return _build_openai_json_response(payload)
@@ -932,7 +953,10 @@ async def generate_content(
     """Gemini official generateContent endpoint."""
     try:
         normalized = await _normalize_gemini_request(model, request)
-        if not normalized.prompt:
+        allows_empty_prompt = (
+            MODEL_CONFIG.get(normalized.model, {}).get("image_task") == "decompose"
+        )
+        if not normalized.prompt and not allows_empty_prompt:
             raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
         request_base_url = _get_request_base_url(raw_request)
@@ -945,6 +969,7 @@ async def generate_content(
                     normalized.images,
                     base_url_override=request_base_url,
                     video_media_id=normalized.video_media_id,
+                    image_options=normalized.image_options,
                 )
             )
         )
@@ -979,7 +1004,10 @@ async def stream_generate_content(
     """Gemini official streamGenerateContent endpoint."""
     try:
         normalized = await _normalize_gemini_request(model, request)
-        if not normalized.prompt:
+        allows_empty_prompt = (
+            MODEL_CONFIG.get(normalized.model, {}).get("image_task") == "decompose"
+        )
+        if not normalized.prompt and not allows_empty_prompt:
             raise HTTPException(status_code=400, detail="Prompt cannot be empty")
 
         request_base_url = _get_request_base_url(raw_request)

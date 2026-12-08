@@ -37,7 +37,29 @@ def _safe_updated_flow_cookies(owner, original) -> str:
 
 class CurrentFlowClientMixin:
     FRONTEND_ACCESS_TOKEN = "flow-frontend-cookie"
-    CURRENT_IMAGE_MODELS = frozenset({"BELUGA", "HARBOR_SEAL", "GEM_PIX_2"})
+    CURRENT_IMAGE_MODELS = frozenset(
+        {
+            "BELUGA",
+            "BELUGA_VERTEX",
+            "BELUGA_THINKING_LOW",
+            "BELUGA_THINKING_MED",
+            "BELUGA_THINKING_HIGH",
+            "HARBOR_SEAL",
+            "GEM_PIX_2",
+            "GEM_PIX_PRO_VERTEX",
+            "PAPER_VOLCANO_VERTEX",
+        }
+    )
+    PAYGATE_TIER_ENUM_MAP = {
+        1: "PAYGATE_TIER_ONE",
+        2: "PAYGATE_TIER_TWO",
+        3: "PAYGATE_TIER_NOT_PAID",
+        4: "PAYGATE_TIER_UNSUBSCRIBED_WITH_CREDITS",
+        5: "PAYGATE_TIER_ZERO",
+        6: "PAYGATE_TIER_EXEMPT",
+        7: "PAYGATE_TIER_GEMNOVA",
+        8: "PAYGATE_TIER_TIER1P5",
+    }
 
     def _get_runtime_config(self):
         raise NotImplementedError
@@ -217,13 +239,40 @@ class CurrentFlowClientMixin:
             ),
             0,
         )
+        # Field 2 (values[1]) carries Flow's official userPaygateTier enum (s0a):
+        # 1=PAYGATE_TIER_ONE (Pro), 2=PAYGATE_TIER_TWO (Ultra), 3=NOT_PAID, 5=Plus.
+        tier_enum = (
+            int(values[1])
+            if len(values) > 1
+            and isinstance(values[1], (int, float))
+            and not isinstance(values[1], bool)
+            else 0
+        )
+        paygate_tier = self.PAYGATE_TIER_ENUM_MAP.get(tier_enum)
+        if not paygate_tier:
+            paygate_tier = (
+                "PAYGATE_TIER_ONE" if credits > 0 else "PAYGATE_TIER_NOT_PAID"
+            )
         return {
             "credits": credits,
-            "userPaygateTier": (
-                "PAYGATE_TIER_ONE" if credits > 0 else "PAYGATE_TIER_NOT_PAID"
-            ),
+            "userPaygateTier": paygate_tier,
             "frontendRpc": "nzlxg",
         }
+
+    async def get_flow_app_config(
+        self,
+        at: str = "",
+        google_cookies: Optional[str] = None,
+        token_id: Optional[int] = None,
+    ) -> Any:
+        """Query Flow's live FLOW_APP_CONFIG RPC (cPZSdc) for model catalog & limits."""
+        return await self._current_rpc(
+            rpc_id="cPZSdc",
+            argument=[],
+            google_cookies=google_cookies,
+            token_id=token_id,
+            timeout=max(self._get_control_plane_timeout(), 30),
+        )
 
     async def get_media(
         self,
@@ -378,6 +427,8 @@ class CurrentFlowClientMixin:
         token_image_concurrency: Optional[int] = None,
         progress_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
         google_cookies: Optional[str] = None,
+        thinking_level: Optional[str] = None,
+        image_resolution: Optional[str] = None,
     ) -> tuple[dict, str, Dict[str, Any]]:
         # Older internal callers may still use the retired Nano Banana 2 key.
         # Update it before submission; never retry an unavailable current model
@@ -431,6 +482,8 @@ class CurrentFlowClientMixin:
                         recaptcha_token=token,
                         session_id=session_id,
                         image_inputs=image_inputs,
+                        thinking_level=thinking_level,
+                        image_resolution=image_resolution,
                     ),
                     google_cookies=google_cookies,
                     token_id=token_id,
@@ -504,9 +557,15 @@ class CurrentFlowClientMixin:
         if not token:
             raise RuntimeError("Failed to obtain reCAPTCHA token for image upsample")
         try:
-            # The page sends enum values (verified by capturing the real UI request):
-            # 1 = 2K, 2 = 4K.
-            resolution = 2 if "4K" in str(target_resolution).upper() else 1
+            # The page sends enum values (verified from flow.google.com frontend JS):
+            # 1 = 2K, 2 = 4K, 3 = 8K (UPSAMPLE_IMAGE_RESOLUTION_E).
+            upper_res = str(target_resolution).upper()
+            if "8K" in upper_res or "RESOLUTION_E" in upper_res:
+                resolution = 3
+            elif "4K" in upper_res:
+                resolution = 2
+            else:
+                resolution = 1
             payload = await self._current_rpc(
                 rpc_id="SPrCad",
                 argument=[
@@ -524,6 +583,125 @@ class CurrentFlowClientMixin:
             return self._find_media_url(payload) or self._find_encoded_media(payload)
         finally:
             await self._notify_browser_captcha_request_finished(browser_id)
+
+    async def decompose_image_layers(
+        self,
+        at: str,
+        project_id: str,
+        media_id: str,
+        prompt: Optional[str] = None,
+        token_id: Optional[int] = None,
+        google_cookies: Optional[str] = None,
+    ) -> dict:
+        """Decompose an uploaded image into editable transparent RGBA layers via b7qELb."""
+        await self._frontend_cookie(google_cookies, token_id)
+        token, browser_id = await self._get_recaptcha_token(
+            project_id,
+            action="IMAGE_GENERATION",
+            token_id=token_id,
+            website_url=self._build_flow_frontend_project_page_url(project_id),
+        )
+        if not token:
+            raise RuntimeError("Failed to obtain reCAPTCHA token for image layer decomposition")
+        submission_accepted = False
+        try:
+            payload = await self._current_rpc(
+                rpc_id="b7qELb",
+                argument=self._build_frontend_decompose_layers_argument(
+                    project_id=project_id,
+                    media_id=self._normalize_media_name(media_id),
+                    prompt=prompt,
+                    recaptcha_token=token,
+                ),
+                google_cookies=google_cookies,
+                token_id=token_id,
+                project_id=project_id,
+                timeout=max(
+                    self._get_runtime_config().flow_image_request_timeout, 120
+                ),
+            )
+            submission_accepted = True
+            return self._normalize_frontend_decompose_layers_response(payload)
+        finally:
+            if isinstance(browser_id, str) and ":lease-" in browser_id:
+                await self._notify_browser_captcha_request_finished(
+                    browser_id, success=submission_accepted
+                )
+            else:
+                await self._notify_browser_captcha_request_finished(browser_id)
+
+    async def generate_svg_layers(
+        self,
+        at: str,
+        project_id: str,
+        prompt: str,
+        aspect_ratio: Optional[str] = None,
+        base_media_id: Optional[str] = None,
+        reference_media_ids: Optional[List[str]] = None,
+        token_id: Optional[int] = None,
+        google_cookies: Optional[str] = None,
+    ) -> dict:
+        """Generate an editable layered SVG via Flow's NY6MHc RPC."""
+        await self._frontend_cookie(google_cookies, token_id)
+        token, browser_id = await self._get_recaptcha_token(
+            project_id,
+            action="IMAGE_GENERATION",
+            token_id=token_id,
+            website_url=self._build_flow_frontend_project_page_url(project_id),
+        )
+        if not token:
+            raise RuntimeError("Failed to obtain reCAPTCHA token for layered SVG generation")
+        submission_accepted = False
+        try:
+            payload = await self._current_rpc(
+                rpc_id="NY6MHc",
+                argument=self._build_frontend_svg_layers_argument(
+                    project_id=project_id,
+                    prompt=prompt,
+                    aspect_ratio=aspect_ratio,
+                    recaptcha_token=token,
+                    base_media_id=self._normalize_media_name(base_media_id) if base_media_id else None,
+                    reference_media_ids=[
+                        self._normalize_media_name(mid)
+                        for mid in (reference_media_ids or [])
+                        if str(mid or "").strip()
+                    ],
+                ),
+                google_cookies=google_cookies,
+                token_id=token_id,
+                project_id=project_id,
+                timeout=max(
+                    self._get_runtime_config().flow_image_request_timeout, 120
+                ),
+            )
+            submission_accepted = True
+            return self._normalize_frontend_svg_layers_response(payload, rpc_id="NY6MHc")
+        finally:
+            if isinstance(browser_id, str) and ":lease-" in browser_id:
+                await self._notify_browser_captcha_request_finished(
+                    browser_id, success=submission_accepted
+                )
+            else:
+                await self._notify_browser_captcha_request_finished(browser_id)
+
+    async def get_layered_svg(
+        self,
+        at: str,
+        media_id: str,
+        project_id: Optional[str] = None,
+        token_id: Optional[int] = None,
+        google_cookies: Optional[str] = None,
+    ) -> dict:
+        """Fetch an existing layered SVG by mediaId via Flow's IeYTke RPC."""
+        payload = await self._current_rpc(
+            rpc_id="IeYTke",
+            argument=[self._normalize_media_name(media_id), None],
+            google_cookies=google_cookies,
+            token_id=token_id,
+            project_id=project_id,
+            timeout=max(self._get_control_plane_timeout(), 60),
+        )
+        return self._normalize_frontend_svg_layers_response(payload, rpc_id="IeYTke")
 
     async def _current_generate_video(
         self,

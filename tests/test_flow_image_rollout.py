@@ -133,7 +133,7 @@ class ImageModelCatalogTests(unittest.TestCase):
                 for entry in MODEL_CONFIG.values()
                 if entry["type"] == "image"
             },
-            {"BELUGA", "HARBOR_SEAL", "GEM_PIX_2"},
+            {"BELUGA", "HARBOR_SEAL", "GEM_PIX_2", "PAPER_VOLCANO_VERTEX"},
         )
         for name in (
             "imagen-4.0-generate-preview-landscape",
