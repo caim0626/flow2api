@@ -138,7 +138,7 @@ class NanoBanana3ProtocolTests(unittest.IsolatedAsyncioTestCase):
             media_id=MEDIA_ID,
             prompt="separate hair and face",
             recaptcha_token="tok",
-            seed=42,
+            seed="00000000-0000-4000-8000-000000000042",
         )
         self.assertEqual(dec_arg[0], MEDIA_ID)
         self.assertEqual(dec_arg[1], "separate hair and face")
@@ -146,7 +146,7 @@ class NanoBanana3ProtocolTests(unittest.IsolatedAsyncioTestCase):
             dec_arg[3],
             [None, None, [None, None, None, self.client.FLOW_APPLET_SHARE_ID_IMAGE_LAYERS]],
         )
-        self.assertEqual(dec_arg[4], 42)
+        self.assertEqual(dec_arg[4], "00000000-0000-4000-8000-000000000042")
 
         dec_norm = self.client._normalize_frontend_decompose_layers_response(
             [

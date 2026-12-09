@@ -371,14 +371,15 @@ class FlowFrontendMixin:
         media_id: str,
         prompt: Optional[str],
         recaptcha_token: str,
-        seed: Optional[int] = None,
+        seed: Optional[str] = None,
         applet_share_id: Optional[str] = None,
     ) -> List[Any]:
         """Build batchexecute argument for b7qELb (FLOW_DECOMPOSE_IMAGE_LAYERS)."""
         client_context = self._frontend_project_context(project_id, recaptcha_token)
         prompt_text = str(prompt or "").strip() or None
+        # Field 5 (_.te(f, 5, g.seed)) is a lowercase UUID string from _.LJ()/_.Vq(), NOT an integer.
         seed_value = (
-            int(seed) if seed is not None else random.randint(1, 2147483647)
+            str(seed).strip() if seed is not None and str(seed).strip() else str(uuid.uuid4())
         )
         applet_ctx = self._frontend_applet_context(
             applet_share_id or self.FLOW_APPLET_SHARE_ID_IMAGE_LAYERS
@@ -449,7 +450,7 @@ class FlowFrontendMixin:
             if not isinstance(item, list) or not item:
                 continue
             media_id = str(item[0] or "").strip()
-            image_url = cls._find_flow_content_url(item, "image")
+            image_url = cls._find_flow_content_url(item, "image") or cls._find_any_https_url(item)
             if image_url:
                 layers.append(
                     {
@@ -459,10 +460,27 @@ class FlowFrontendMixin:
                     }
                 )
         if not layers:
+            preview = repr(payload)[:400]
             raise RuntimeError(
-                "Flow frontend decompose layers RPC returned no downloadable layers"
+                f"Flow frontend decompose layers RPC returned no downloadable layers (preview={preview})"
             )
         return {"layers": layers, "frontendRpc": "b7qELb"}
+
+    @classmethod
+    def _find_any_https_url(cls, value: Any) -> str:
+        if isinstance(value, str):
+            return value if value.startswith("https://") else ""
+        if isinstance(value, list):
+            for item in value:
+                url = cls._find_any_https_url(item)
+                if url:
+                    return url
+        elif isinstance(value, dict):
+            for item in value.values():
+                url = cls._find_any_https_url(item)
+                if url:
+                    return url
+        return ""
 
     @classmethod
     def _normalize_frontend_svg_layers_response(
