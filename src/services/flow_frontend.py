@@ -437,7 +437,7 @@ class FlowFrontendMixin:
 
     @classmethod
     def _normalize_frontend_decompose_layers_response(
-        cls, payload: Any
+        cls, payload: Any, *, allow_unhydrated: bool = False
     ) -> Dict[str, Any]:
         """Normalize b7qELb (_.uB) response: field 1 (idx 0) is repeated _.LA Media."""
         media_items = (
@@ -451,7 +451,7 @@ class FlowFrontendMixin:
                 continue
             media_id = str(item[0] or "").strip()
             image_url = cls._find_flow_content_url(item, "image") or cls._find_any_https_url(item)
-            if image_url:
+            if image_url or (allow_unhydrated and media_id):
                 layers.append(
                     {
                         "index": idx,

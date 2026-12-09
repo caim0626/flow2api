@@ -240,6 +240,29 @@ class NanoBanana3ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(url, "https://lh3.googleusercontent.com/image/8k-out")
         self.assertEqual(self.client._current_rpc.call_args.kwargs["argument"][1], 3)
 
+    async def test_decompose_layers_hydrates_stub_media_via_as29s(self):
+        self.client._frontend_cookie = AsyncMock()
+        self.client._get_recaptcha_token = AsyncMock(return_value=("TOK", None))
+        self.client._notify_browser_captcha_request_finished = AsyncMock()
+        self.client._get_runtime_config = lambda: types.SimpleNamespace(
+            flow_image_request_timeout=120
+        )
+        self.client._get_control_plane_timeout = lambda: 30
+        self.client._current_rpc = AsyncMock(
+            side_effect=[
+                [[["m-layer-0", PROJECT_ID, "wf-1", None], ["m-layer-1", PROJECT_ID, "wf-1", None]]],
+                ["m-layer-0", PROJECT_ID, ["https://storage.googleapis.com/flow/image/l0.png"]],
+                ["m-layer-1", PROJECT_ID, ["https://lh3.googleusercontent.com/layer1"]],
+            ]
+        )
+        res = await self.client.decompose_image_layers(
+            "at", PROJECT_ID, MEDIA_ID, prompt="split layers"
+        )
+        self.assertEqual(len(res["layers"]), 2)
+        self.assertEqual(res["layers"][0]["url"], "https://storage.googleapis.com/flow/image/l0.png")
+        self.assertEqual(res["layers"][1]["url"], "https://lh3.googleusercontent.com/layer1")
+        self.assertEqual(self.client._current_rpc.call_args_list[1].kwargs["rpc_id"], "as29s")
+
     async def test_gemini_parts_from_svg_data_uri(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
         b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")

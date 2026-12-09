@@ -683,7 +683,9 @@ class CurrentFlowClientMixin:
                 ),
             )
             submission_accepted = True
-            return self._normalize_frontend_decompose_layers_response(payload)
+            result = self._normalize_frontend_decompose_layers_response(
+                payload, allow_unhydrated=True
+            )
         finally:
             if isinstance(browser_id, str) and ":lease-" in browser_id:
                 await self._notify_browser_captcha_request_finished(
@@ -691,6 +693,34 @@ class CurrentFlowClientMixin:
                 )
             else:
                 await self._notify_browser_captcha_request_finished(browser_id)
+
+        # Flow's b7qELb often returns _.LA media stubs without inline URLs;
+        # mirror frontend nle() by hydrating each layer via as29s([mediaId, appletCtx]).
+        applet_ctx = self._frontend_applet_context(self.FLOW_APPLET_SHARE_ID_IMAGE_LAYERS)
+        hydrated_layers = []
+        for layer in result["layers"]:
+            url = str(layer.get("url") or "").strip()
+            mid = str(layer.get("mediaId") or "").strip()
+            if not url and mid:
+                media_payload = await self._current_rpc(
+                    rpc_id="as29s",
+                    argument=[self._normalize_media_name(mid), applet_ctx],
+                    google_cookies=google_cookies,
+                    token_id=token_id,
+                    project_id=project_id,
+                    timeout=max(self._get_control_plane_timeout(), 60),
+                )
+                url = (
+                    self._find_flow_content_url(media_payload, "image")
+                    or self._find_any_https_url(media_payload)
+                )
+            if url:
+                hydrated_layers.append({**layer, "url": url})
+        if not hydrated_layers:
+            raise RuntimeError(
+                f"Flow decompose layers returned {len(result['layers'])} media IDs but as29s hydration found no URLs"
+            )
+        return {"layers": hydrated_layers, "frontendRpc": "b7qELb"}
 
     async def generate_svg_layers(
         self,
